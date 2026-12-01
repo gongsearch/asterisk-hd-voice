@@ -1,0 +1,52 @@
+# Reusable: builds and tests Asterisk 24 with the whole set (compile.sh --ci --with-evs). Called by this repository
+# (weekly, also against the newest 24.x) and by the five repositories on every push: the calling repository is
+# checked out at the pushed commit, the others at their default branch.
+name: set-build
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Asterisk version (24.0.0, ..., 24-current)
+        type: string
+        default: 24.0.0
+jobs:
+  build:
+    name: Asterisk ${{ inputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: compile.sh
+        uses: actions/checkout@v4
+        with:
+          repository: gongsearch/asterisk-hd-voice
+          path: hd
+      - name: the five repositories
+        run: |
+          for rb in asterisk-amr:asterisk-24 asterisk-evs:asterisk-24 asterisk-opus:asterisk-24 asterisk-plc:main asterisk-codec-align:main; do
+            r=${rb%%:*}; b=${rb#*:}
+            if [ "$GITHUB_REPOSITORY" = "gongsearch/$r" ]; then
+              git clone -q "https://github.com/$GITHUB_REPOSITORY.git" "src/$r"
+              git -C "src/$r" fetch -q origin "$GITHUB_SHA" && git -C "src/$r" checkout -q "$GITHUB_SHA"
+            else
+              git clone -q --branch "$b" "https://github.com/gongsearch/$r.git" "src/$r"
+            fi
+          done
+      - name: packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config git curl unzip patch \
+            libedit-dev libxml2-dev uuid-dev libsqlite3-dev libssl-dev libopencore-amrnb-dev libopencore-amrwb-dev \
+            libvo-amrwbenc-dev libopus-dev libspeexdsp-dev
+      - name: cache of the libraries built by compile.sh
+        uses: actions/cache@v4
+        with:
+          path: ~/hdv/deps
+          key: hdv-deps-${{ runner.os }}-${{ hashFiles('hd/compile.sh') }}
+      - name: build and test
+        run: BASE=$HOME/hdv bash hd/compile.sh "${{ inputs.version }}" --with-evs --ci --src src
+      - name: logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ inputs.version }}
+          path: ~/hdv/logs

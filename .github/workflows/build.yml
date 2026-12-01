@@ -1,0 +1,16 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"   # weekly: also catches a new Asterisk 24.x release that breaks the patches
+jobs:
+  set:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [24.0.0, 24-current]
+    uses: ./.github/workflows/set-build.yml
+    with:
+      version: ${{ matrix.version }}
