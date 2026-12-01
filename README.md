@@ -73,6 +73,38 @@ is copyrighted by its authors and not covered by an open-source license, and EVS
 Check whether your use is permitted before you build and run the transcoder. Without `--with-evs`, EVS calls are
 passed through (no transcoding), which does not need the reference code.
 
+## Measured speech quality
+
+Which loss protection pays off, measured on the production build (2026-12-01): 36 s of German speech, pre-encoded per
+codec, sent with **random** packet loss (the same pattern for every stream) into Asterisk, decoded there with all the
+loss handling of the set and transcoded to G.722; the G.722 output scored against the clean original with
+[ViSQOL](https://github.com/google/visqol) v3 in speech mode (MOS-LQO, 4.58 at best).
+
+| Stream | 0 % | 2 % | 5 % | 10 % | 15 % | 20 % |
+|---|---|---|---|---|---|---|
+| AMR-WB 23.85 kbit/s | 4.39 | 4.29 | 4.12 | 3.98 | 3.73 | 3.54 |
+| AMR-WB 23.85 + redundancy | 4.39 | 4.36 | 4.39 | 4.31 | 4.26 | 4.19 |
+| EVS 24.4 kbit/s | 4.48 | 4.41 | 4.20 | 4.09 | 3.78 | 3.39 |
+| EVS 24.4 + redundancy | 4.48 | 4.48 | 4.47 | 4.41 | 4.39 | 4.26 |
+| EVS 13.2 kbit/s | 4.22 | 4.12 | 3.94 | 3.71 | 3.39 | 3.08 |
+| EVS 13.2 channel-aware (offset 3) | 3.80 | 3.74 | 3.63 | 3.53 | 3.36 | 3.12 |
+| Opus 24 kbit/s wideband | 4.44 | 4.44 | 4.31 | 4.20 | 4.02 | 3.80 |
+| Opus 24 kbit/s + in-band FEC | 4.40 | 4.41 | 4.29 | 4.32 | 4.19 | 4.01 |
+
+What the set does with it:
+
+- **Redundancy** (the frame before each packet once more) is the strongest protection for AMR-WB and EVS. It is
+  switched on when the peer reports **3 %** loss (off below 1 %; it doubles the bit-rate, which matters little next to
+  the RTP/UDP/IP overhead of 20 ms packets).
+- **EVS channel-aware mode** has to drop to 13.2 kbit/s and is worse than plain 24.4 kbit/s at every loss rate measured,
+  so `codec_evs` no longer switches to it automatically (a peer's partial copies are still decoded).
+- **Opus FEC** costs almost nothing at low loss and helps from about 10 %: `adaptive_fec` follows the reported loss.
+- Not measured here: bursty loss (radio), and the CMR request for a lower AMR mode, which helps against congestion only.
+
+Tools: `asterisk-evs/tests/enc_evs.c` (EVS speech encoder, plain or channel-aware), `repack_evs ... red`,
+`asterisk-amr/tests/gen_pkts.c` with `GEN_PCM=`, `asterisk-opus/tests/opus_pkts.c`, and `sip_amr_test.py` with
+`AMR_TEST_LOSS=<percent>` (random loss, fixed seed) and `AMR_TEST_JITTER=<ms>`.
+
 ## Continuous integration
 
 `.github/workflows/set-build.yml` runs `compile.sh --ci --with-evs` on Ubuntu 24.04. It is called on every push of the five
