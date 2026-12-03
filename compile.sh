@@ -298,7 +298,8 @@ mkdir -p "$B"
 cp -a /usr/lib/libasterisk* "$B/" 2>/dev/null || true
 say "make install"
 make install > "$LOG/$TOP-install.log" 2>&1 || { tail -20 "$LOG/$TOP-install.log"; die "make install failed"; }
-if systemctl list-unit-files asterisk.service >/dev/null 2>&1 && systemctl is-enabled asterisk >/dev/null 2>&1; then
+# restart when Asterisk runs (also when it is started by a hook and not enabled) or is enabled
+if systemctl list-unit-files asterisk.service >/dev/null 2>&1 && { systemctl is-active asterisk >/dev/null 2>&1 || systemctl is-enabled asterisk >/dev/null 2>&1; }; then
 	say "restart"
 	systemctl restart asterisk
 	for i in $(seq 1 30); do asterisk -rx "core show version" >/dev/null 2>&1 && break; sleep 1; done

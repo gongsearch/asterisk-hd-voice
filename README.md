@@ -41,7 +41,7 @@ Add `--with-evs` to both calls for the EVS transcoder (read the [legal note](#ev
 |---|---|
 | `<version>` | `24.0.0`, `24.1.0`, ... or `24-current` (the newest 24.x release) |
 | `--with-evs` | also build the 3GPP EVS reference implementation and the EVS transcoder; without it EVS is pass-through only |
-| `--install` | back up the installed Asterisk (`/usr/sbin/asterisk`, modules), `make install`, restart; refused while calls are active. A tree that is already built and tested is installed without rebuilding |
+| `--install` | back up the installed Asterisk (`/usr/sbin/asterisk`, modules), `make install`, restart (when `asterisk.service` is running or enabled; otherwise restart it yourself); refused while calls are active. A tree that is already built and tested is installed without rebuilding |
 | `--force` | rebuild an existing tree of that version (with `24-current`: download the newest release again) |
 | `--src DIR` | use the five repositories in `DIR` instead of cloning them (your own changes) |
 | `--ci` | also check that the AMR and EVS patches apply in both orders; compiler warnings in the patched files fail |
