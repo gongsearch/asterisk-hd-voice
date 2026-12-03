@@ -45,6 +45,8 @@ else
 	say() { echo "== $*"; }; die() { echo "!! $*" >&2; exit 1; }
 fi
 SRC=${LOCAL:-$BASE/src}; DEPS=$BASE/deps; LOG=$BASE/logs
+# 32-bit ARM userland (also on a 64-bit kernel): pjproject pool alignment, and the sanitizers need libatomic
+case "$(dpkg --print-architecture 2>/dev/null || uname -m)" in armhf|armel|armv7*|armv6*) ARCH32=1; SANLIBS=-latomic ;; *) ARCH32=0; SANLIBS="" ;; esac
 mkdir -p "$BASE" "$SRC" "$DEPS" "$LOG"
 
 # --- 1. the five repositories
@@ -172,6 +174,14 @@ for order in "${ORDERS[@]}"; do
 done
 mv "$PRISTINE" "$TREE"
 apply_set "$TREE" "amr evs" > /dev/null
+# 32-bit ARM userland: pjproject aligns pool memory to 4 bytes, but BUILD_NATIVE NEON code stores 64-bit members
+# 8-byte aligned -> SIGBUS (seen in pj_ice_sess_create on every incoming call, Asterisk 24.0.0 / pjproject 2.17 armhf)
+case "$ARCH32" in
+	1)
+		printf '\n/* asterisk-hd-voice: 32-bit ARM, NEON 8-byte stores into pool memory -> pools 8-aligned */\n#undef PJ_POOL_ALIGNMENT\n#define PJ_POOL_ALIGNMENT 8\n' \
+			>> "$TREE/third-party/pjproject/patches/config_site.h"
+		echo "   32-bit ARM: PJ_POOL_ALIGNMENT 8 for pjproject" ;;
+esac
 
 # --- 4. build
 say "configure and build (log: $LOG/$TOP-build.log)"
@@ -201,20 +211,35 @@ fi
 # --- 5. tests: unit tests, then every codec module loaded in a throw-away Asterisk instance
 say "unit tests"
 t=$(mktemp -d)
-gcc -O1 -Wno-unused-function -fsanitize=address,undefined -o "$t/test_amr" "$SRC/asterisk-amr/tests/test_amr.c" \
-	-I"$TREE/codecs" -iquote "$TREE/include/asterisk" -I"$VODIR/include" -lopencore-amrwb "$VODIR/lib/libvo-amrwbenc.a" -lopencore-amrnb -lm
+# AddressSanitizer does not run everywhere (e.g. 32-bit ARM programs on a 64-bit kernel crash at start even when
+# empty): probe it, and fall back to UBSan only
+SAN="-fsanitize=address,undefined"
+printf 'int main(void) { return 0; }\n' > "$t/probe.c"
+if ! { gcc $SAN -o "$t/probe" "$t/probe.c" $SANLIBS && "$t/probe"; } > /dev/null 2>&1; then
+	SAN="-fsanitize=undefined"; echo "   note: AddressSanitizer does not work here - unit tests with UBSan only"
+fi
+# the mode tests of the AMR and EVS repositories call a plain cc with ASan+UBSan: same sanitizers and libraries there
+TESTPATH=$PATH
+if [ -n "$SANLIBS" ] || [ "$SAN" != "-fsanitize=address,undefined" ]; then
+	mkdir "$t/bin"
+	printf '#!/bin/sh\nfor a; do shift; [ "$a" = -fsanitize=address,undefined ] && a="%s"; set -- "$@" "$a"; done\nexec /usr/bin/cc "$@" %s\n' \
+		"$SAN" "$SANLIBS" > "$t/bin/cc"
+	chmod +x "$t/bin/cc"; TESTPATH=$t/bin:$PATH
+fi
+gcc -O1 -Wno-unused-function $SAN -o "$t/test_amr" "$SRC/asterisk-amr/tests/test_amr.c" \
+	-I"$TREE/codecs" -iquote "$TREE/include/asterisk" -I"$VODIR/include" -lopencore-amrwb "$VODIR/lib/libvo-amrwbenc.a" -lopencore-amrnb -lm $SANLIBS
 "$t/test_amr" | tail -1
 if [ "$EVS" = 1 ]; then
-	gcc -O1 -Wno-unused-function -fsanitize=address,undefined -o "$t/test_evs" "$SRC/asterisk-evs/tests/test_evs.c" \
-		-iquote "$TREE/include/asterisk" -I"$EVSDIR/include" -I"$EVSDIR/include/3gpp-evs" -L"$EVSDIR/lib" -Wl,-rpath,"$EVSDIR/lib" -l3gpp-evs -lm
+	gcc -O1 -Wno-unused-function $SAN -o "$t/test_evs" "$SRC/asterisk-evs/tests/test_evs.c" \
+		-iquote "$TREE/include/asterisk" -I"$EVSDIR/include" -I"$EVSDIR/include/3gpp-evs" -L"$EVSDIR/lib" -Wl,-rpath,"$EVSDIR/lib" -l3gpp-evs -lm $SANLIBS
 	"$t/test_evs" | tail -1
-	(cd "$SRC/asterisk-evs" && bash tests/test_evs_mode.sh | tail -1)
+	(cd "$SRC/asterisk-evs" && PATH="$TESTPATH" bash tests/test_evs_mode.sh | tail -1)
 fi
 sed '/^static int reload_module/,$d' "$TREE/main/plc.c" > "$t/plc_core.c"
-gcc -O1 -fsanitize=address,undefined -o "$t/test_plc" "$SRC/asterisk-plc/tests/test_plc.c" "$t/plc_core.c" \
-	-I"$SRC/asterisk-plc/tests/stub" -I"$TREE/include" -I"$SRC/asterisk-plc/codecs" -lm
+gcc -O1 $SAN -o "$t/test_plc" "$SRC/asterisk-plc/tests/test_plc.c" "$t/plc_core.c" \
+	-I"$SRC/asterisk-plc/tests/stub" -I"$TREE/include" -I"$SRC/asterisk-plc/codecs" -lm $SANLIBS
 "$t/test_plc" | tail -1
-(cd "$SRC/asterisk-amr" && bash tests/test_mode_change.sh | tail -1)
+(cd "$SRC/asterisk-amr" && PATH="$TESTPATH" bash tests/test_mode_change.sh | tail -1)
 rm -rf "$t"
 
 say "loading the codec modules in a throw-away instance"
@@ -236,7 +261,7 @@ iso() { # module
 	done
 	LD_LIBRARY_PATH="$TREE/main" "$TREE/main/asterisk" -C "$D/etc/asterisk.conf" -rx "core stop now" >/dev/null 2>&1 || true
 	sleep 1; pkill -f "asterisk -C $D/etc" || true
-	if [ $ok = 0 ]; then echo "   $1 loads (${i}s)"; rm -rf "$D"; else tail -20 "$D/out.log"; rm -rf "$D"; die "$1 does not load or hangs"; fi
+	if [ $ok = 0 ]; then echo "   $1 loads (${i}s)"; rm -rf "$D"; else tail -20 "$D/out.log"; rm -rf "$D"; die "$1 does not load (crashed or hangs, output above)"; fi
 }
 for m in codec_amr codec_opus_open_source codec_g722 codec_alaw codec_ulaw $([ "$EVS" = 1 ] && echo codec_evs); do iso "$m"; done
 date -Is > "$TREE/.hd-voice-ok"
