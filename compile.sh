@@ -138,13 +138,24 @@ layer() { # dir repo patches...
 		grep -E "fuzz" "$LOG/patch-$repo-$p.log" | sed "s|^|   $repo/$p: |" || true
 	done
 }
+upstream_fix() { # dir repo patch: an upstream fix, applied only if this Asterisk version does not contain it yet
+	local dir=$1 repo=$2 p=$3
+	[ -f "$SRC/$repo/$p" ] || return 0
+	(cd "$dir" && patch -p0 -R --dry-run -s < "$SRC/$repo/$p" > /dev/null 2>&1) && return 0
+	if ! (cd "$dir" && patch -p0 --forward --batch < "$SRC/$repo/$p" > "$LOG/patch-$repo-$p.log" 2>&1); then
+		grep -E "FAILED|can't find|Reversed|rejects" "$LOG/patch-$repo-$p.log" | head -20 >&2
+		return 1
+	fi
+}
 apply_set() { # dir [order of amr/evs]
 	local dir=$1 r
 	for r in ${2:-amr evs}; do
 		if [ "$r" = amr ]; then layer "$dir" asterisk-amr codec_amr.patch build_tools.patch || return 1
 		else layer "$dir" asterisk-evs codec_evs.patch build_evs.patch || return 1; fi
 	done
-	layer "$dir" asterisk-plc codec_plc.patch && layer "$dir" asterisk-opus \
+	# asterisk/asterisk#2361 (G.722 decoder offset), upstream since 20/22/23/24 releases after 2026-12-02
+	upstream_fix "$dir" asterisk-plc codec_g722_offset.patch \
+		&& layer "$dir" asterisk-plc codec_plc.patch && layer "$dir" asterisk-opus \
 		&& cp "$SRC/asterisk-codec-align/res_codec_align.c" "$dir/res/"
 }
 
