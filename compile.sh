@@ -93,8 +93,9 @@ fi
 EVSDIR=$DEPS/3gpp-evs
 EVSCONF=(--without-3gpp-evs)
 if [ "$EVS" = 1 ]; then
-	if [ ! -f "$EVSDIR/lib/lib3gpp-evs.a" ]; then
-		rm -rf "$EVSDIR"   # an older work directory has a shared lib3gpp-evs.so, which the linker would prefer
+	# the stamp names the vo-amrwbenc build whose clashing symbols were renamed (see below)
+	if [ ! -f "$EVSDIR/lib/lib3gpp-evs.a" ] || [ ! -f "$EVSDIR/lib/.renamed-for-vo-${VO_COMMIT:0:7}" ]; then
+		rm -rf "$EVSDIR"   # also an older work directory with a shared lib3gpp-evs.so, which the linker would prefer
 		say "3GPP EVS reference implementation ($EVS_ZIP)"
 		t=$(mktemp -d)
 		curl -fsSL -o "$t/$EVS_ZIP" "https://www.3gpp.org/ftp/Specs/archive/26_series/26.443/$EVS_ZIP"
@@ -102,7 +103,14 @@ if [ "$EVS" = 1 ]; then
 			&& mkdir -p "$EVSDIR/include/3gpp-evs" "$EVSDIR/lib" && cp ./lib_*/*.h "$EVSDIR/include/3gpp-evs/" \
 			&& DEBUG=0 RELEASE=1 CFLAGS='-DNDEBUG -fPIC -O2' make -j"$JOBS" && cd build \
 			&& printf 'long frame = 0;\n' > frame_counter.c && cc -O2 -fPIC -c frame_counter.c \
-			&& ar rcs "$EVSDIR/lib/lib3gpp-evs.a" $(ls ./*.o | grep -vE '/(decoder|encoder)\.o$')) \
+			&& evs_objs=$(ls ./*.o | grep -vE '/(decoder|encoder)\.o$') \
+			&& dup=$(comm -12 <(nm -g --defined-only $evs_objs | awk 'NF==3{print $3}' | sort -u) \
+				<(nm -g --defined-only "$VODIR/lib/libvo-amrwbenc.a" | awk 'NF==3{print $3}' | sort -u)) \
+			&& { [ -z "$dup" ] || for o in $evs_objs; do \
+				objcopy $(for d in $dup; do printf -- '--redefine-sym %s=evs_%s ' "$d" "$d"; done) "$o"; done; } \
+			&& echo "symbols also in vo-amrwbenc, renamed to evs_*: $(echo $dup)" \
+			&& ar rcs "$EVSDIR/lib/lib3gpp-evs.a" $evs_objs \
+			&& touch "$EVSDIR/lib/.renamed-for-vo-${VO_COMMIT:0:7}") \
 			> "$LOG/evs.log" 2>&1 || { tail -20 "$LOG/evs.log"; rm -rf "$EVSDIR"; die "EVS reference build failed"; }
 		rm -rf "$t"
 	fi
