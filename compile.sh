@@ -65,6 +65,7 @@ for rb in $REPOS; do
 done
 
 # --- 2. libraries built here (static, PIC): libopus with DRED/deep PLC/OSCE, vo-amrwbenc with the overflow fix, EVS
+#     (all linked into the modules: nothing to install next to them, the work directory may be deleted)
 OPUSDIR=$DEPS/opus-$OPUS_VERSION
 if [ ! -f "$OPUSDIR/lib/libopus.a" ]; then
 	say "libopus $OPUS_VERSION (static, DRED, deep PLC, OSCE)"
@@ -92,7 +93,8 @@ fi
 EVSDIR=$DEPS/3gpp-evs
 EVSCONF=(--without-3gpp-evs)
 if [ "$EVS" = 1 ]; then
-	if [ ! -f "$EVSDIR/lib/lib3gpp-evs.so" ]; then
+	if [ ! -f "$EVSDIR/lib/lib3gpp-evs.a" ]; then
+		rm -rf "$EVSDIR"   # an older work directory has a shared lib3gpp-evs.so, which the linker would prefer
 		say "3GPP EVS reference implementation ($EVS_ZIP)"
 		t=$(mktemp -d)
 		curl -fsSL -o "$t/$EVS_ZIP" "https://www.3gpp.org/ftp/Specs/archive/26_series/26.443/$EVS_ZIP"
@@ -100,7 +102,7 @@ if [ "$EVS" = 1 ]; then
 			&& mkdir -p "$EVSDIR/include/3gpp-evs" "$EVSDIR/lib" && cp ./lib_*/*.h "$EVSDIR/include/3gpp-evs/" \
 			&& DEBUG=0 RELEASE=1 CFLAGS='-DNDEBUG -fPIC -O2' make -j"$JOBS" && cd build \
 			&& printf 'long frame = 0;\n' > frame_counter.c && cc -O2 -fPIC -c frame_counter.c \
-			&& cc -shared -o "$EVSDIR/lib/lib3gpp-evs.so" $(ls ./*.o | grep -vE '/(decoder|encoder)\.o$') -lm) \
+			&& ar rcs "$EVSDIR/lib/lib3gpp-evs.a" $(ls ./*.o | grep -vE '/(decoder|encoder)\.o$')) \
 			> "$LOG/evs.log" 2>&1 || { tail -20 "$LOG/evs.log"; rm -rf "$EVSDIR"; die "EVS reference build failed"; }
 		rm -rf "$t"
 	fi
@@ -188,9 +190,10 @@ say "configure and build (log: $LOG/$TOP-build.log)"
 cd "$TREE"
 {
 	./bootstrap.sh
-	LDFLAGS="-Wl,-rpath,$EVSDIR/lib" ./configure --disable-xmldoc --with-jansson-bundled "${EVSCONF[@]}"
+	./configure --disable-xmldoc --with-jansson-bundled "${EVSCONF[@]}"
 	sed -i "s|^OPUS_INCLUDE=.*|OPUS_INCLUDE=-I$OPUSDIR/include|; s|^OPUS_LIB=.*|OPUS_LIB=$OPUSDIR/lib/libopus.a -lm -Wl,--exclude-libs,ALL|" makeopts
 	sed -i "s|^AMR_WB_ENCODER_INCLUDE=.*|AMR_WB_ENCODER_INCLUDE=-I$VODIR/include|; s|^AMR_WB_ENCODER_LIB=.*|AMR_WB_ENCODER_LIB=$VODIR/lib/libvo-amrwbenc.a -Wl,--exclude-libs,ALL|" makeopts
+	if [ "$EVS" = 1 ]; then sed -i "s|^EVS_LIB=.*|EVS_LIB=$EVSDIR/lib/lib3gpp-evs.a -lm -Wl,--exclude-libs,ALL|" makeopts; fi
 	make menuselect.makeopts
 	# the open-source Opus module instead of the binary download of make install
 	./menuselect/menuselect --enable codec_opus_open_source --disable codec_opus --enable res_codec_align menuselect.makeopts
@@ -201,6 +204,9 @@ MODS="codecs/codec_amr.so codecs/codec_opus_open_source.so codecs/codec_g722.so 
 	res/res_format_attr_amr.so res/res_format_attr_evs.so res/res_codec_align.so res/res_rtp_asterisk.so"
 [ "$EVS" = 1 ] && MODS="$MODS codecs/codec_evs.so"
 for m in $MODS; do [ -f "$m" ] || die "$m was not built (missing library? see $LOG/$TOP-build.log)"; done
+if [ "$EVS" = 1 ] && readelf -d codecs/codec_evs.so | grep -q "NEEDED.*3gpp-evs"; then
+	die "codec_evs.so is linked against a shared lib3gpp-evs (expected: static, see $LOG/$TOP-build.log)"
+fi
 warn=$(grep -E "codec_(amr|evs|opus_open_source|g722|alaw|ulaw)|res_format_attr_(amr|evs)|res_codec_align|res_rtp_asterisk" \
 	"$LOG/$TOP-build.log" | grep -c "warning:" || true)
 if [ "$warn" != 0 ]; then
@@ -231,7 +237,7 @@ gcc -O1 -Wno-unused-function $SAN -o "$t/test_amr" "$SRC/asterisk-amr/tests/test
 "$t/test_amr" | tail -1
 if [ "$EVS" = 1 ]; then
 	gcc -O1 -Wno-unused-function $SAN -o "$t/test_evs" "$SRC/asterisk-evs/tests/test_evs.c" \
-		-iquote "$TREE/include/asterisk" -I"$EVSDIR/include" -I"$EVSDIR/include/3gpp-evs" -L"$EVSDIR/lib" -Wl,-rpath,"$EVSDIR/lib" -l3gpp-evs -lm $SANLIBS
+		-iquote "$TREE/include/asterisk" -I"$EVSDIR/include" -I"$EVSDIR/include/3gpp-evs" -L"$EVSDIR/lib" -l3gpp-evs -lm $SANLIBS
 	"$t/test_evs" | tail -1
 	(cd "$SRC/asterisk-evs" && PATH="$TESTPATH" bash tests/test_evs_mode.sh | tail -1)
 fi

@@ -48,7 +48,22 @@ Add `--with-evs` to both calls for the EVS transcoder (read the [legal note](#ev
 
 Work directory: `/usr/src/asterisk-hd-voice` (`BASE=...` to change it): the repositories, the libraries, the build
 tree `asterisk-<version>-hd-voice`, logs and backups. The build tree keeps Asterisk's default module selection, with the
-open-source Opus module instead of the closed binary `codec_opus` that `make install` would otherwise download.
+open-source Opus module instead of the closed binary `codec_opus` that `make install` would otherwise download. The
+installed modules do not need anything from the work directory (libopus, vo-amrwbenc and EVS are linked in), so it
+may be deleted after the installation; builds before 2026-12-03 linked `codec_evs.so` against a shared
+`lib3gpp-evs.so` in the work directory: rebuild those with `--force`.
+
+### 32-bit ARM (armhf)
+
+Also tested on Debian 12 armhf (32-bit programs on a 64-bit kernel, e.g. Raspberry Pi OS 32-bit). `compile.sh` detects
+it and adapts on its own:
+
+- `PJ_POOL_ALIGNMENT 8` for the bundled pjproject: its NEON code stores 64-bit members with 8-byte alignment into
+  4-byte aligned pool memory, which ends in a SIGBUS on every incoming call (`pj_ice_sess_create`);
+- the unit tests run with UBSan only (AddressSanitizer does not work for 32-bit programs on a 64-bit kernel) and link
+  `-latomic`.
+
+The build takes much longer than on a PC; start it in `screen` or `tmux`.
 
 ## What the script checks before it installs
 
@@ -61,10 +76,35 @@ open-source Opus module instead of the closed binary `codec_opus` that `make ins
 ## After the installation
 
 - `modules.conf` with `autoload=no`: load `res_format_attr_amr.so`, `codec_amr.so`, `res_format_attr_evs.so`,
-  `codec_evs.so`, `codec_opus_open_source.so`, `res_codec_align.so`, `func_jitterbuffer.so`, and `noload => codec_opus.so`.
+  `codec_evs.so`, `res_format_attr_opus.so`, `codec_opus_open_source.so`, `res_codec_align.so`,
+  `func_jitterbuffer.so`, and `noload => codec_opus.so`. They can be loaded with `module load` without a restart
+  (format attribute modules first).
+- `codecs.conf`: the Opus encoder settings, for example
+
+	  [opus]
+	  type=opus
+	  packet_loss=10
+	  complexity=10
+	  max_bandwidth=full
+	  signal=voice
+	  application=voip
+	  fec=1
+	  dtx=1
+
 - `pjsip.conf`: allow the codecs on your endpoints, e.g. `allow = !all,evs,opus,amrwb,g722,alaw,ulaw,amr` on a VoLTE
-  trunk; `set_var = CODEC_ALIGN=yes` on phones and `CODEC_ALIGN=any` on trunks that accept codec re-INVITEs.
+  trunk; `set_var = CODEC_ALIGN=yes` on phones and `CODEC_ALIGN=any` on trunks that accept codec re-INVITEs. Leave
+  lines that only carry fax (G.711 fax, T.38) on `alaw`/`ulaw`.
+- A test call from the CLI (`channel originate PJSIP/<number>@<trunk> application Echo`) needs `res_clioriginate.so`
+  and `app_echo.so`, which an `autoload=no` system often does not load: `module load` them for the test.
 - The configuration options are described in the READMEs of the five repositories.
+
+## Provider notes
+
+What real calls showed; providers change their networks, so treat this as a hint, not a guarantee.
+
+- **Deutsche Telekom** (fixed line, IMS, SIP over TLS with SRTP): offered `evs,opus,amrwb,g722,alaw,ulaw,amr`, an
+  incoming call came up with **EVS** and a call to a mobile with **AMR-WB**. Codec re-INVITEs (e.g. to G.722) are
+  accepted, so `CODEC_ALIGN=any` works on these trunks.
 
 ## EVS legal note
 
